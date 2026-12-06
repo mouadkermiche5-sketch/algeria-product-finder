@@ -1,0 +1,161 @@
+generator client {
+  provider      = "prisma-client-js"
+  binaryTargets = ["native", "debian-openssl-3.0.x"]
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum ProductStatus {
+  IDEA
+  RESEARCHING
+  AWAITING_TEST
+  TESTING
+  APPROVED
+  REJECTED
+}
+
+enum Seasonality {
+  UNKNOWN
+  EVERGREEN
+  SEASONAL
+}
+
+/// Where a value came from. The app never mixes the two silently.
+enum DataSource {
+  MANUAL
+  AI_ESTIMATE
+}
+
+enum SignalKind {
+  DEMAND
+  COMPETITION
+  ADVERTISING
+  UNIQUENESS
+}
+
+model User {
+  id           String     @id @default(cuid())
+  email        String     @unique
+  name         String
+  passwordHash String
+  createdAt    DateTime   @default(now())
+  categories   Category[]
+  products     Product[]
+  settings     Setting?
+}
+
+model Setting {
+  id                 String   @id @default(cuid())
+  userId             String   @unique
+  user               User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  /// 1 USD in DZD. A placeholder until the user confirms their own rate.
+  usdToDzd           Float    @default(135)
+  rateConfirmed      Boolean  @default(false)
+  defaultDeliveryDzd Float?
+  defaultAdCostDzd   Float?
+  updatedAt          DateTime @updatedAt
+}
+
+model Category {
+  id       String    @id @default(cuid())
+  ownerId  String
+  owner    User      @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+  name     String
+  nameAr   String?
+  products Product[]
+
+  @@unique([ownerId, name])
+}
+
+model Product {
+  id         String    @id @default(cuid())
+  ownerId    String
+  owner      User      @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+  categoryId String?
+  category   Category? @relation(fields: [categoryId], references: [id], onDelete: SetNull)
+
+  nameFr       String
+  nameAr       String?
+  imageUrl     String?
+  supplierName String?
+  supplierUrl  String?
+
+  // Sourcing costs (USD, per unit)
+  chinaPriceUsd   Float?
+  shippingCostUsd Float?
+  customsCostUsd  Float?
+  // Algerian side (DZD, per order)
+  deliveryCostDzd Float?
+  adCostPerOrderDzd Float?
+  sellingPriceDzd Float?
+  /// { fieldName: "MANUAL" | "AI_ESTIMATE" } — provenance of each numeric field
+  fieldSources    Json   @default("{}")
+
+  // Physical
+  weightGrams     Int?
+  lengthCm        Float?
+  widthCm         Float?
+  heightCm        Float?
+  isFragile       Boolean @default(false)
+  hasRestrictions Boolean @default(false)
+
+  // Research
+  targetAudience String?
+  problemSolved  String?
+  solvesProblem  Boolean?
+  seasonality    Seasonality @default(UNKNOWN)
+  seasonNote     String?
+  notes          String?
+  tags           String[]
+
+  status          ProductStatus @default(IDEA)
+  rejectionReason String?
+
+  /// Cached 0–100 score, recomputed whenever inputs change (see services/scoring-sync).
+  score         Int?
+  scoreCoverage Int?
+  /// Cached unit economics (DZD / fraction) from the current exchange rate.
+  netProfitDzd  Float?
+  netMarginPct  Float?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  signals   ProductSignal[]
+  aiReports AiReport[]
+
+  @@index([ownerId, status])
+  @@index([ownerId, score])
+  @@index([ownerId, categoryId])
+}
+
+model ProductSignal {
+  id          String     @id @default(cuid())
+  productId   String
+  product     Product    @relation(fields: [productId], references: [id], onDelete: Cascade)
+  kind        SignalKind
+  /// 1..5. DEMAND/ADVERTISING/UNIQUENESS: 5 = best. COMPETITION: 5 = most competition.
+  rating      Int
+  source      DataSource
+  /// What was actually observed (e.g. "14 active ads in the Meta Ad Library on 2026-11-30")
+  evidence    String?
+  evidenceUrl String?
+  updatedAt   DateTime   @updatedAt
+
+  @@unique([productId, kind])
+}
+
+model AiReport {
+  id        String   @id @default(cuid())
+  productId String
+  product   Product  @relation(fields: [productId], references: [id], onDelete: Cascade)
+  model     String
+  /// Validated AiReportContent (see server/ai/schema.ts). Always an AI estimate.
+  content   Json
+  createdAt DateTime @default(now())
+
+  @@index([productId, createdAt])
+}
